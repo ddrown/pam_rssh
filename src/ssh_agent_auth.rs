@@ -55,7 +55,7 @@ impl<'a> AgentClient<'a> {
             self.stream = None;
         }
         self.stream = Some(Stream::connect(&sockaddr)?);
-        info!("Connected to {:?}", sockaddr);
+        debug!("Connected to {:?}", sockaddr);
         Ok(())
     }
 

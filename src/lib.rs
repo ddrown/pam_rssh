@@ -43,7 +43,7 @@ fn read_authorized_keys(pamh: &PamHandle, auth_key_file: &str) -> Result<Vec<aut
         info!("Reading authorized_keys of user `{}`", user);
         auth_keys::parse_user_authorized_keys(&user)
     } else {
-        info!("Reading configured authorized_keys file: {}", auth_key_file);
+        debug!("Reading configured authorized_keys file: {}", auth_key_file);
         auth_keys::parse_authorized_keys(auth_key_file)
     }
 }
@@ -181,7 +181,7 @@ impl PamHooks for PamRssh {
         };
         let authorized_keys = match authorized_keys_result {
             Ok(u) => {
-                info!("Got {} entries from authorized_keys", u.len());
+                debug!("Got {} entries from authorized_keys", u.len());
                 u
             },
             Err(e) => {
@@ -240,7 +240,7 @@ impl PamHooks for PamRssh {
 
     // Always return PAM_SUCCESS for sm_setcred, just like pam-u2f
     fn sm_setcred(_pamh: &mut PamHandle, _args: Vec<&CStr>, _flags: PamFlag) -> PamResultCode {
-        info!("set-credentials is not implemented");
+        debug!("set-credentials is not implemented");
         PamResultCode::PAM_SUCCESS
     }
 }
