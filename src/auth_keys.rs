@@ -17,16 +17,27 @@ use super::error::RsshErr;
 
 type ErrType = Box<dyn std::error::Error>;
 
-fn parse_pubkey_fields(line: &str) -> Result<PublicKey, ErrType> {
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AuthorizedKey {
+    pub key: PublicKey,
+    pub comment: Option<String>,
+}
+
+fn parse_pubkey_fields(line: &str) -> Result<AuthorizedKey, ErrType> {
     let mut fields = line.split_whitespace();
     if let Some(algo) = fields.next() {
         if let Some(b64key) = fields.next() {
+            let comment = fields.collect::<Vec<&str>>().join(" ");
+
             let b64trimmed = b64key.trim_end();
-            debug!("parse_pubkey_fields: {} {}", algo, b64trimmed);
+            debug!("parse_pubkey_fields: {} {} '{}'", algo, b64trimmed, comment);
             let key = base64::decode(b64trimmed)
                 .map_err(|_| RsshErr::ParsePubkeyErr)
                 .and_then(|blob| from_bytes(&blob).map_err(|_| RsshErr::ParsePubkeyErr))?;
-            return Ok(key);
+            return Ok(AuthorizedKey {
+                key: key,
+                comment: if comment.is_empty() { None } else { Some(comment) },
+            });
         }
     }
     warn!("At least two fields are required: `{}`", line);
@@ -55,9 +66,9 @@ fn skip_options(line: &str) -> Result<String, ErrType> {
     }
 }
 
-pub fn parse_content_of_authorized_keys(content: &String) -> Result<Vec<PublicKey>, ErrType> {
+pub fn parse_content_of_authorized_keys(content: &String) -> Result<Vec<AuthorizedKey>, ErrType> {
     let mut lines = content.lines();
-    let mut res: Vec<PublicKey> = vec![];
+    let mut res: Vec<AuthorizedKey> = vec![];
     while let Some(line) = lines.next() {
         let trimed = line.trim_start();
         if trimed.is_empty() || trimed.starts_with("#") {
@@ -82,13 +93,13 @@ pub fn parse_content_of_authorized_keys(content: &String) -> Result<Vec<PublicKe
     Ok(res)
 }
 
-pub fn parse_authorized_keys(filename: &str) -> Result<Vec<PublicKey>, ErrType> {
+pub fn parse_authorized_keys(filename: &str) -> Result<Vec<AuthorizedKey>, ErrType> {
     let content =
         fs::read_to_string(filename).map_err(|_| RsshErr::FileReadErr(filename.to_string()))?;
     parse_content_of_authorized_keys(&content)
 }
 
-pub fn parse_user_authorized_keys(username: &str) -> Result<Vec<PublicKey>, ErrType> {
+pub fn parse_user_authorized_keys(username: &str) -> Result<Vec<AuthorizedKey>, ErrType> {
     let mut prefix = format!("/home/{}",username);
     // Gets user's $HOME to search for authorized_keys
     let _ = Passwd::from_name(username).map(|opt_passwd| {
@@ -212,4 +223,24 @@ fn test_run_authorized_keys_cmd() {
     info!("err message: {}", err);
     assert!(matches!(err.downcast::<RsshErr>().unwrap().as_ref(), RsshErr::CmdExitErr(Some(n)) if *n==1));
 
+}
+
+#[test]
+fn test_parse_pubkey_fields() {
+    let k = parse_pubkey_fields("ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAILNwZPJqdxsO6ahniFpVqNbT9ACXHSDpF5XLkrRU9dUV   \n");
+    assert!(k.is_ok());
+    assert_eq!(k.unwrap().comment, None);
+
+    let mykey = parse_pubkey_fields("ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAILNwZPJqdxsO6ahniFpVqNbT9ACXHSDpF5XLkrRU9dUV my key\n");
+    assert!(mykey.is_ok());
+    let mykey = mykey.unwrap();
+    assert_eq!(mykey.comment, Some(String::from("my key")));
+
+    let mykey_tab = parse_pubkey_fields("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILNwZPJqdxsO6ahniFpVqNbT9ACXHSDpF5XLkrRU9dUV\tmy key\n");
+    assert!(mykey_tab.is_ok());
+    assert_eq!(mykey_tab.unwrap().comment, mykey.comment);
+
+    let mykey_tab = parse_pubkey_fields("ssh-ed25519\tAAAAC3NzaC1lZDI1NTE5AAAAILNwZPJqdxsO6ahniFpVqNbT9ACXHSDpF5XLkrRU9dUV\tmy key\n");
+    assert!(mykey_tab.is_ok());
+    assert_eq!(mykey_tab.unwrap().comment, mykey.comment);
 }

@@ -27,13 +27,8 @@ type ErrType = Box<dyn std::error::Error>;
 struct PamRssh;
 pam_hooks!(PamRssh);
 
-fn is_key_authorized(key: &PublicKey, authorized_keys: &Vec<PublicKey>) -> bool {
-    for item in authorized_keys {
-        if item == key {
-            return true;
-        }
-    }
-    false
+fn is_key_authorized<'a>(key: &PublicKey, authorized_keys: &'a Vec<auth_keys::AuthorizedKey>) -> Option<&'a auth_keys::AuthorizedKey> {
+    authorized_keys.iter().find(|item| item.key == *key)
 }
 
 fn get_username_from_pam(pamh: &PamHandle) -> Result<&str, ErrType> {
@@ -42,7 +37,7 @@ fn get_username_from_pam(pamh: &PamHandle) -> Result<&str, ErrType> {
     Ok(user)
 }
 
-fn read_authorized_keys(pamh: &PamHandle, auth_key_file: &str) -> Result<Vec<PublicKey>, ErrType> {
+fn read_authorized_keys(pamh: &PamHandle, auth_key_file: &str) -> Result<Vec<auth_keys::AuthorizedKey>, ErrType> {
     if auth_key_file.is_empty() {
         let user = get_username_from_pam(pamh)?;
         info!("Reading authorized_keys of user `{}`", user);
@@ -53,7 +48,7 @@ fn read_authorized_keys(pamh: &PamHandle, auth_key_file: &str) -> Result<Vec<Pub
     }
 }
 
-fn retrieve_authorized_keys_from_cmd(pamh: &PamHandle, auth_key_cmd: &str, run_as_user: &str) -> Result<Vec<PublicKey>, ErrType> {
+fn retrieve_authorized_keys_from_cmd(pamh: &PamHandle, auth_key_cmd: &str, run_as_user: &str) -> Result<Vec<auth_keys::AuthorizedKey>, ErrType> {
     let auth_user = get_username_from_pam(pamh)?;
     debug!("Run command `{}` as user `{}`", auth_key_cmd, run_as_user);
     let content = auth_keys::run_authorized_keys_cmd(&auth_key_cmd,
@@ -64,11 +59,11 @@ fn retrieve_authorized_keys_from_cmd(pamh: &PamHandle, auth_key_cmd: &str, run_a
 
 fn authenticate_via_agent(
     agent: &mut ssh_agent_auth::AgentClient,
-    pubkey: &PublicKey,
+    pubkey: &auth_keys::AuthorizedKey,
 ) -> Result<(), ErrType> {
     let challenge = sign_verify::gen_challenge()?;
-    let sig = agent.sign_data(&challenge, pubkey)?;
-    let verified = sign_verify::verify_signature(&challenge, pubkey, &sig)?;
+    let sig = agent.sign_data(&challenge, &pubkey.key)?;
+    let verified = sign_verify::verify_signature(&challenge, &pubkey.key, &sig)?;
     if verified {
         Ok(())
     } else {
@@ -208,7 +203,8 @@ impl PamHooks for PamRssh {
         let result = agent.list_identities().map(|client_keys| {
             debug!("SSH-Agent reports {} keys", client_keys.len());
             for (i, key) in client_keys.iter().enumerate() {
-                if !is_key_authorized(&key, &authorized_keys) {
+                let authorized_key = is_key_authorized(&key, &authorized_keys);
+                if authorized_key.is_none() {
                     debug!("Key[{}] {} is not authorized", i, key.key_type());
                     continue;
                 }
@@ -216,13 +212,15 @@ impl PamHooks for PamRssh {
                 if let Err(_) = send_prompt() {
                     warn!("{}", RsshErr::SendPromptErr);
                 }
-                match authenticate_via_agent(&mut agent, &key) {
+                let authorized_key = authorized_key.unwrap();
+                let comment = authorized_key.comment.as_deref().unwrap_or("<no comment>");
+                match authenticate_via_agent(&mut agent, authorized_key) {
                     Ok(_) => {
-                        info!("Successful authentication");
+                        info!("Successful authentication, key '{}'", comment);
                         return true;
                     }
                     Err(e) => {
-                        warn!("Failed to authenticate key {}: {}", i, e);
+                        warn!("Failed to authenticate key '{}': {}", comment, e);
                         continue; // try next key
                     }
                 }
@@ -251,6 +249,7 @@ impl PamHooks for PamRssh {
 mod tests {
     use super::ssh_agent_auth::AgentClient;
     use log::debug;
+    use crate::auth_keys;
 
     fn init_log() {
         let _ = log::set_boxed_logger(Box::new(super::logger::ConsoleLogger))
@@ -309,7 +308,11 @@ mod tests {
         assert!(keys.len() > 0);
         for _ in 0..1000 {
             for item in &keys {
-                let auth_ret = super::authenticate_via_agent(&mut agent, &item);
+                let aitem = auth_keys::AuthorizedKey {
+                    key: item.clone(),
+                    comment: None,
+                };
+                let auth_ret = super::authenticate_via_agent(&mut agent, &aitem);
                 assert!(auth_ret.is_ok());
             }
         }
